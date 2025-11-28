@@ -6,7 +6,6 @@ import { Shield, Heart, Trophy, ArrowLeft, Mail, AlertTriangle, CheckCircle2, Aw
 import { useToast } from "@/hooks/use-toast";
 import { saveGameScore, getProgress } from "@/utils/progressStorage";
 import { AVAILABLE_BADGES } from "@/types/badges";
-import { supabase } from '@/lib/supabase'; // Add Supabase import
 
 interface PhishingEmail {
   id: number;
@@ -93,171 +92,19 @@ const PhishingGame = () => {
   const [gameOver, setGameOver] = useState(false);
   const [showExplanation, setShowExplanation] = useState(false);
   const [shuffledEmails, setShuffledEmails] = useState<PhishingEmail[]>([]);
-  const [gameSessionId, setGameSessionId] = useState<string | null>(null);
 
   useEffect(() => {
     // Shuffle emails when game starts
     const shuffled = [...emails].sort(() => Math.random() - 0.5);
     setShuffledEmails(shuffled);
-    
-    // Create a new game session in Supabase
-    createGameSession();
   }, []);
 
-  // Function to create a new game session in Supabase
-  const createGameSession = async () => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      
-      if (!user) {
-        console.log('No user logged in, game session will be saved locally only');
-        return;
-      }
-
-      const { data, error } = await supabase
-        .from('game_sessions')
-        .insert([
-          {
-            user_id: user.id,
-            game_type: 'phishing',
-            started_at: new Date().toISOString(),
-            status: 'in_progress'
-          }
-        ])
-        .select()
-        .single();
-
-      if (error) {
-        console.error('Error creating game session:', error);
-      } else {
-        console.log('Game session created:', data);
-        setGameSessionId(data.id);
-      }
-    } catch (error) {
-      console.error('Error creating game session:', error);
-    }
-  };
-
-  // Function to save individual email attempts to Supabase
-  const saveEmailAttempt = async (email: PhishingEmail, userAnswer: boolean, isCorrect: boolean) => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      
-      if (!user) return;
-
-      const { error } = await supabase
-        .from('game_email_attempts')
-        .insert([
-          {
-            user_id: user.id,
-            game_session_id: gameSessionId,
-            email_id: email.id,
-            email_subject: email.subject,
-            email_sender: email.sender,
-            user_answer_phishing: userAnswer,
-            is_correct: isCorrect,
-            answered_at: new Date().toISOString()
-          }
-        ]);
-
-      if (error) {
-        console.error('Error saving email attempt:', error);
-      }
-    } catch (error) {
-      console.error('Error saving email attempt:', error);
-    }
-  };
-
-  // Function to save final game score to Supabase
-  const saveGameScoreToSupabase = async (finalScore: number, emailsAnswered: number, correctAnswers: number) => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      
-      if (!user) return;
-
-      // Update game session
-      if (gameSessionId) {
-        await supabase
-          .from('game_sessions')
-          .update({
-            status: 'completed',
-            completed_at: new Date().toISOString(),
-            final_score: finalScore,
-            emails_answered: emailsAnswered,
-            correct_answers: correctAnswers
-          })
-          .eq('id', gameSessionId);
-      }
-
-      // Save to game_scores table
-      const { data, error } = await supabase
-        .from('game_scores')
-        .insert([
-          {
-            user_id: user.id,
-            game_type: 'phishing',
-            score: finalScore,
-            emails_answered: emailsAnswered,
-            correct_answers: correctAnswers,
-            game_session_id: gameSessionId,
-            played_at: new Date().toISOString()
-          }
-        ])
-        .select();
-
-      if (error) {
-        console.error('Error saving game score to Supabase:', error);
-      } else {
-        console.log('Game score saved to Supabase:', data);
-      }
-    } catch (error) {
-      console.error('Error saving game score:', error);
-    }
-  };
-
-  // Function to award badges in Supabase
-  const awardBadgesInSupabase = async (badgeIds: string[]) => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      
-      if (!user || badgeIds.length === 0) return;
-
-      for (const badgeId of badgeIds) {
-        const badge = AVAILABLE_BADGES.find(b => b.id === badgeId);
-        if (badge) {
-          const { error } = await supabase
-            .from('user_badges')
-            .insert([
-              {
-                user_id: user.id,
-                badge_id: badge.id,
-                badge_name: badge.name,
-                badge_emoji: badge.icon,
-                badge_color: badge.color,
-                game_type: 'phishing',
-                earned_at: new Date().toISOString()
-              }
-            ]);
-
-          if (error) {
-            console.error('Error awarding badge in Supabase:', error);
-          } else {
-            console.log('Badge awarded in Supabase:', badge.name);
-          }
-        }
-      }
-    } catch (error) {
-      console.error('Error awarding badges:', error);
-    }
-  };
+  const currentEmail = shuffledEmails[currentEmailIndex];
 
   const handleAnswer = (userSaysPhishing: boolean) => {
     if (!currentEmail) return;
 
     const isCorrect = userSaysPhishing === currentEmail.isPhishing;
-
-    // Save email attempt to Supabase
-    saveEmailAttempt(currentEmail, userSaysPhishing, isCorrect);
 
     if (isCorrect) {
       setScore(score + 10);
@@ -279,22 +126,12 @@ const PhishingGame = () => {
 
   const handleNext = () => {
     if (lives <= 0 || currentEmailIndex + 1 >= shuffledEmails.length) {
-      // Calculate game statistics
-      const emailsAnswered = currentEmailIndex + 1;
-      const correctAnswers = Math.floor(score / 10); // Each correct answer gives 10 points
-      
-      // Save game score to Supabase
-      saveGameScoreToSupabase(score, emailsAnswered, correctAnswers);
-      
-      // Save game score locally and check for badges
+      // Save game score and check for badges
       const prevProgress = getProgress();
       const previousBadges = prevProgress.earnedBadges;
       
       const earnedBadges = saveGameScore('phishing', score);
       const newBadges = earnedBadges.filter(id => !previousBadges.includes(id));
-      
-      // Award badges in Supabase
-      awardBadgesInSupabase(newBadges);
       
       // Show badge notifications
       if (newBadges.length > 0) {
@@ -326,9 +163,6 @@ const PhishingGame = () => {
     setLives(3);
     setGameOver(false);
     setShowExplanation(false);
-    
-    // Create new game session
-    createGameSession();
   };
 
   if (shuffledEmails.length === 0) {
@@ -336,41 +170,21 @@ const PhishingGame = () => {
   }
 
   if (gameOver) {
-    const accuracy = currentEmailIndex > 0 ? Math.round((score / 10 / currentEmailIndex) * 100) : 0;
-    
     return (
       <div className="min-h-screen bg-gradient-to-br from-primary/5 via-background to-secondary/5 flex items-center justify-center p-4">
         <Card className="max-w-md w-full p-8 text-center animate-scale-in">
           <Trophy className="w-20 h-20 mx-auto mb-4 text-primary" />
           <h1 className="text-3xl font-bold mb-4">Game Over!</h1>
-          
-          <div className="mb-6 space-y-3">
-            <div>
-              <p className="text-5xl font-bold text-primary mb-2">{score}</p>
-              <p className="text-muted-foreground">Final Score</p>
-            </div>
-            
-            <div className="grid grid-cols-2 gap-4 text-sm">
-              <div className="bg-muted/50 rounded-lg p-3">
-                <p className="font-bold text-lg">{currentEmailIndex}</p>
-                <p className="text-muted-foreground">Emails</p>
-              </div>
-              <div className="bg-muted/50 rounded-lg p-3">
-                <p className="font-bold text-lg">{accuracy}%</p>
-                <p className="text-muted-foreground">Accuracy</p>
-              </div>
-            </div>
+          <div className="mb-6">
+            <p className="text-5xl font-bold text-primary mb-2">{score}</p>
+            <p className="text-muted-foreground">Final Score</p>
           </div>
-          
           <div className="space-y-3">
             <Button onClick={handleRestart} className="w-full" size="lg">
               Play Again
             </Button>
             <Button onClick={() => navigate("/dashboard")} variant="outline" className="w-full">
               Back to Dashboard
-            </Button>
-            <Button onClick={() => navigate("/profile")} variant="outline" className="w-full">
-              View Profile
             </Button>
           </div>
         </Card>
